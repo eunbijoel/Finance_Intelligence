@@ -59,6 +59,18 @@ flowchart LR
 - A missing API key or a failed DART request produces an error message. DART may not provide financial statements for some unlisted companies.
 - Industries are displayed as codes because the DART company overview provides industry codes only.
 
+### AI company analysis
+
+After loading a company, enter a question in **AI 기업 분석** at the bottom of the page and click **AI 분석 실행**. For example, ask which investees of Samsung Electronics had declining operating income over the last three annual reporting periods.
+
+A single LangGraph agent uses the configured LLM to select the tools needed for the question. The agent and the Company Explorer graph share the same Financial Ontology. Financial comparisons are calculated in Python. Results include relationships, financial tables, DART sources, and data limitations. Objects used by the agent are highlighted in blue, and **Agent 실행 상세** shows the tools that actually ran.
+
+- The agent has read-only access to public company information and cannot access review cases, internal documents, approval states, or audit records.
+- Each run is limited to 8 iterations, 20 tool calls, and 60 OpenDART API requests. Repeated data requests within a run reuse cached results.
+- DART investment records do not include the investee's DART identifier. Disclosed investments are stored as `Company → HAS_EQUITY_INVESTMENT → EquityInvestment`. `INVESTMENT_TARGET` and `INVESTS_IN` connect companies only when the target is identified. Same-name companies remain unverified candidates, and any analysis of their financials is labeled as reference information.
+- Annual comparisons may use comparative figures for previous years included in the latest annual report.
+- This feature requires a running LLM that supports tool calling. LLM or tool-calling failures are displayed as errors.
+
 ---
 
 ## Existing company review workflow
