@@ -360,8 +360,30 @@ def step_save_approved(
     state.step_statuses["save_approved"] = "RUNNING"
     summary = (state.review_memo or {}).get("summary") or ""
     years = []
+    financial_rows: list[dict[str, Any]] = []
+    financial_fields = (
+        "revenue",
+        "operating_income",
+        "net_income",
+        "total_assets",
+        "total_liabilities",
+        "total_equity",
+        "operating_cash_flow",
+        "current_assets",
+        "current_liabilities",
+        "short_term_borrowings",
+        "accounts_receivable",
+    )
     if not state.financials.empty and "year" in state.financials.columns:
         years = [int(y) for y in state.financials["year"].tolist()]
+        for _, row in state.financials.iterrows():
+            item: dict[str, Any] = {"year": int(row["year"])}
+            for field in financial_fields:
+                if field in state.financials.columns and pd.notna(row.get(field)):
+                    item[field] = row.get(field)
+                    if hasattr(item[field], "item"):
+                        item[field] = item[field].item()
+            financial_rows.append(item)
     input_snapshot = {
         "company": {
             "corp_code": state.company.get("corp_code"),
@@ -369,6 +391,7 @@ def step_save_approved(
             "stock_code": state.company.get("stock_code"),
         },
         "financial_years": years,
+        "financials": financial_rows,
         "risk_thresholds": RISK_THRESHOLDS,
         # never store secrets
     }
@@ -399,6 +422,14 @@ def step_save_approved(
         "maker_memo_revised": user_edits or None,
         "prompt_hash": prompt_hash,
     }
+    if created_by:
+        from database import get_user
+
+        actor = get_user(created_by)
+        if actor and actor.get("role") == "ADMIN":
+            raise PermissionError("관리자는 분석을 저장할 수 없습니다.")
+        if actor and not actor.get("active"):
+            raise PermissionError("비활성 사용자는 분석을 저장할 수 없습니다.")
     analysis_id = save_analysis(record)
     if case_id:
         from case_management import set_current_analysis

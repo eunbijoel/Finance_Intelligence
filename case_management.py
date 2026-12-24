@@ -8,7 +8,7 @@ from typing import Any
 
 from audit_service import write_audit
 from database import get_connection, get_latest_analysis_for_case, get_user, list_analyses
-from versioning import ALLOWED_TRANSITIONS, CASE_STATUSES, PRIORITIES, ROLE_CHECKER, ROLE_MAKER
+from versioning import ALLOWED_TRANSITIONS, CASE_STATUSES, PRIORITIES, ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
 
 
 class CaseError(Exception):
@@ -36,7 +36,19 @@ def _case_number_for_today(conn) -> str:
     return f"{prefix}{seq:04d}"
 
 
+def _require_active_actor(actor_id: str | None) -> dict[str, Any]:
+    actor = get_user(actor_id) if actor_id else None
+    if not actor:
+        raise CaseError("존재하지 않는 사용자입니다.")
+    if not actor.get("active"):
+        raise CaseError("비활성 사용자는 업무를 수행할 수 없습니다.")
+    return actor
+
+
 def create_case(payload: dict[str, Any], created_by: str) -> dict[str, Any]:
+    creator = _require_active_actor(created_by)
+    if creator.get("role") == ROLE_ADMIN:
+        raise CaseError("관리자는 검토 건을 조회만 할 수 있습니다.")
     company_name = (payload.get("company_name") or "").strip()
     if not company_name:
         raise CaseError("기업명은 필수입니다.")
@@ -235,8 +247,8 @@ def transition_status(
     if new_status not in allowed:
         raise CaseError(f"상태 전환 불가: {old} → {new_status}")
 
-    actor = get_user(actor_id)
-    role = (actor or {}).get("role")
+    actor = _require_active_actor(actor_id)
+    role = actor.get("role")
     _assert_transition_permission(case, old, new_status, actor_id, role)
 
     now = _now_iso()
@@ -272,22 +284,28 @@ def _assert_transition_permission(
     actor_id: str,
     role: str | None,
 ) -> None:
-    if role == "ADMIN":
+    if role == ROLE_ADMIN:
+        raise CaseError("관리자는 검토 내용을 조회만 할 수 있습니다.")
+    if new == "CLOSED":
+        if actor_id not in {case.get("maker_id"), case.get("checker_id")}:
+            raise CaseError("배정된 담당자만 검토 건을 종결할 수 있습니다.")
         return
     # Checker approval / change request
     if new in {"APPROVED", "CHANGES_REQUESTED"}:
         if role != ROLE_CHECKER:
-            raise CaseError("검토 승인·수정 요청은 Checker만 수행할 수 있습니다.")
+            raise CaseError("검토 완료·보완 요청은 승인 담당자만 수행할 수 있습니다.")
         if case.get("checker_id") != actor_id:
             raise CaseError("본인에게 배정된 Checker 건만 처리할 수 있습니다.")
         if new == "APPROVED" and case.get("maker_id") == actor_id:
-            raise CaseError("Maker와 Checker가 동일하면 승인할 수 없습니다.")
+            raise CaseError("Maker와 Checker가 동일하면 검토를 완료할 수 없습니다.")
     # Maker actions
     if new in {"IN_REVIEW", "DOCUMENT_REQUESTED", "CHECKER_REVIEW"}:
         if role == ROLE_CHECKER and new == "CHECKER_REVIEW":
             raise CaseError("Checker 검토 요청은 Maker가 수행합니다.")
-        if role == ROLE_MAKER and case.get("maker_id") != actor_id and role != "ADMIN":
+        if role == ROLE_MAKER and case.get("maker_id") != actor_id:
             raise CaseError("본인에게 배정된 Maker 건만 처리할 수 있습니다.")
+        if role not in {ROLE_MAKER, ROLE_CHECKER}:
+            raise CaseError("이 상태 변경을 수행할 권한이 없습니다.")
 
 
 def set_current_analysis(case_id: str, analysis_id: str) -> None:
@@ -342,6 +360,9 @@ def add_comment(
     original_text: str | None = None,
     revised_text: str | None = None,
 ) -> str:
+    author = _require_active_actor(author_id)
+    if author.get("role") == ROLE_ADMIN:
+        raise CaseError("관리자는 검토 의견을 등록할 수 없습니다.")
     if not (comment or "").strip() and comment_type in {
         "CHECKER_CHANGES_REQUESTED",
         "MAKER_OPINION",

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from config import DATA_DIR
-from database import get_connection
+from database import get_connection, get_user
 
 
 def _now_iso() -> str:
@@ -50,6 +50,13 @@ def register_document(
 
     Returns (document_record, is_duplicate).
     """
+    if uploaded_by:
+        actor = get_user(uploaded_by)
+        if actor and actor.get("role") == "ADMIN":
+            raise PermissionError("관리자는 문서를 등록할 수 없습니다.")
+        if actor and not actor.get("active"):
+            raise PermissionError("비활성 사용자는 문서를 등록할 수 없습니다.")
+
     sha = compute_sha256(content)
     dup = find_duplicate(case_id, sha)
     if dup:
