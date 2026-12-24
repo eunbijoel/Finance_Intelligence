@@ -88,7 +88,7 @@ def test_case_number_unique(db):
 
 def test_maker_checker_same_person_blocked(db):
     with pytest.raises(CaseError, match="동일 사용자"):
-        create_case(_payload(maker_id="maker01", checker_id="maker01"), created_by="admin01")
+        create_case(_payload(maker_id="maker01", checker_id="maker01"), created_by="maker01")
 
 
 def test_allowed_transitions(db):
@@ -100,7 +100,7 @@ def test_allowed_transitions(db):
     assert get_case(cid)["status"] == "CHECKER_REVIEW"
     transition_status(cid, "APPROVED", actor_id="checker01", reason="ok")
     assert get_case(cid)["status"] == "APPROVED"
-    transition_status(cid, "CLOSED", actor_id="admin01")
+    transition_status(cid, "CLOSED", actor_id="checker01")
     assert get_case(cid)["status"] == "CLOSED"
 
 
@@ -115,8 +115,9 @@ def test_maker_cannot_approve(db):
     cid = case["case_id"]
     transition_status(cid, "IN_REVIEW", actor_id="maker01")
     transition_status(cid, "CHECKER_REVIEW", actor_id="maker01")
-    with pytest.raises(CaseError, match="Checker만"):
+    with pytest.raises(CaseError, match="승인 담당자만"):
         transition_status(cid, "APPROVED", actor_id="maker01", reason="nope")
+
 
 
 def test_checker_changes_request_requires_comment(db):
