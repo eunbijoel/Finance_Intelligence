@@ -13,17 +13,21 @@ from database import get_user, list_analyses
 from document_registry import list_documents
 from reproduction import assess_reproducibility
 from review_ux import status_label
-from versioning import ROLE_CHECKER, ROLE_MAKER
+from ontology.repository import AccessDenied, OntologyRepository
+from versioning import ROLE_ADMIN
 
 
 def render_completed(*, current_user: dict[str, Any], load_company: Callable | None = None) -> None:
     st.markdown("## 완료된 검토")
     st.caption("검토 완료·종결된 건입니다. 결과는 직접 수정하지 않고, 필요하면 새 분석 버전을 만드세요.")
 
+    accessible_ids = {
+        case.case_id for case in OntologyRepository(current_user["user_id"]).list_accessible_cases()
+    }
     cases = [
         enrich_case_row(c)
         for c in list_cases(limit=300)
-        if c.get("status") in {"APPROVED", "CLOSED"}
+        if c.get("status") in {"APPROVED", "CLOSED"} and c.get("case_id") in accessible_ids
     ]
     if not cases:
         st.info("완료된 검토가 없습니다.")
@@ -57,7 +61,15 @@ def render_completed_detail(*, current_user: dict[str, Any]) -> None:
     from case_management import get_case
 
     cid = st.session_state.get("selected_case_id")
-    case = enrich_case_row(get_case(cid)) if cid and get_case(cid) else None
+    if not cid:
+        st.warning("선택된 검토가 없습니다.")
+        return
+    try:
+        OntologyRepository(current_user["user_id"]).get_review_case(cid)
+    except AccessDenied:
+        st.error("이 검토 건을 조회할 권한이 없습니다.")
+        return
+    case = enrich_case_row(get_case(cid)) if get_case(cid) else None
     if not case:
         st.warning("선택된 검토가 없습니다.")
         return
@@ -66,6 +78,8 @@ def render_completed_detail(*, current_user: dict[str, Any]) -> None:
     st.caption("「검토 완료」는 대출 승인·거절이 아닙니다. 자료와 검토 메모 확인이 끝났다는 뜻입니다.")
 
     analyses = list_analyses(case_id=case["case_id"], limit=10)
+    if current_user.get("role") == ROLE_ADMIN:
+        st.caption("관리자 조회 전용 화면입니다.")
     comments = list_comments(case["case_id"])
     latest = analyses[0] if analyses else {}
 

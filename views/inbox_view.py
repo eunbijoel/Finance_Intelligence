@@ -16,7 +16,8 @@ from review_ux import (
     next_action_label,
     status_label,
 )
-from versioning import CASE_STATUSES, PRIORITIES, ROLE_CHECKER, ROLE_MAKER
+from ontology.repository import OntologyRepository
+from versioning import CASE_STATUSES, PRIORITIES, ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
 
 
 def _open_case(case: dict[str, Any], load_company: Callable | None = None) -> None:
@@ -33,27 +34,25 @@ def render_inbox(*, current_user: dict[str, Any], load_company: Callable | None 
     st.markdown("## 내 검토 업무")
     st.caption("지금 확인해야 할 기업 검토를 먼저 보여 줍니다.")
 
+    uid = current_user.get("user_id")
+    role = current_user.get("role")
+    accessible_ids = {c.case_id for c in OntologyRepository(uid).list_accessible_cases()}
     all_active = [
         c
         for c in list_cases(limit=500)
-        if c.get("status") not in {"APPROVED", "CLOSED"}
+        if c.get("status") not in {"APPROVED", "CLOSED"} and c.get("case_id") in accessible_ids
     ]
-    uid = current_user.get("user_id")
-    role = current_user.get("role")
 
-    # Prefer assigned cases
+    # Assigned cases only, except administrators who may view every case
     mine = []
-    others = []
     for c in all_active:
         if role == ROLE_MAKER and c.get("maker_id") == uid:
             mine.append(c)
         elif role == ROLE_CHECKER and c.get("checker_id") == uid:
             mine.append(c)
-        elif role == "ADMIN":
+        elif role == ROLE_ADMIN:
             mine.append(c)
-        else:
-            others.append(c)
-    ordered = mine + others if role != "ADMIN" else all_active
+    ordered = mine if role != ROLE_ADMIN else all_active
 
     need_action = 0
     need_docs = 0
@@ -73,6 +72,8 @@ def render_inbox(*, current_user: dict[str, Any], load_company: Callable | None 
         elif role == ROLE_MAKER:
             if c.get("maker_id") == uid and c.get("status") not in {"CHECKER_REVIEW", "APPROVED", "CLOSED"}:
                 need_action += 1
+        elif role == ROLE_ADMIN:
+            need_action += 0
         else:
             need_action += 1
 
@@ -110,7 +111,11 @@ def render_inbox(*, current_user: dict[str, Any], load_company: Callable | None 
         checker_id=None if checker_f == "(전체)" else checker_f,
         overdue_only=overdue_only,
     )
-    filtered = [c for c in filtered if c.get("status") not in {"APPROVED", "CLOSED"}]
+    filtered = [
+        c
+        for c in filtered
+        if c.get("status") not in {"APPROVED", "CLOSED"} and c.get("case_id") in accessible_ids
+    ]
 
     # Sort: mine first
     def _sort_key(c: dict[str, Any]) -> tuple:

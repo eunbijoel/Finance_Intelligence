@@ -10,12 +10,15 @@ import streamlit as st
 from case_management import CaseError, create_case
 from dart_client import DartClient
 from database import list_users
-from versioning import PRIORITIES, ROLE_CHECKER, ROLE_MAKER
+from versioning import PRIORITIES, ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
 
 
 def render_create_review(*, current_user: dict[str, Any], load_company: Callable | None = None) -> None:
     st.markdown("## 새 기업 검토")
     st.caption("기본정보만 입력해도 시작할 수 있습니다. 세부 항목은 추가정보에서 입력하세요.")
+    if current_user.get("role") == ROLE_ADMIN:
+        st.info("관리자는 검토 건을 조회만 할 수 있습니다. 새 기업 검토는 검토 담당자가 생성합니다.")
+        return
 
     makers = [u for u in list_users() if u["role"] == ROLE_MAKER]
     checkers = [u for u in list_users() if u["role"] == ROLE_CHECKER]

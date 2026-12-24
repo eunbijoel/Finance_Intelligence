@@ -23,6 +23,7 @@ from case_management import (
 from database import get_analysis, get_user, list_analyses
 from document_parser import extract_business_fields, get_field_entries, parse_uploaded_file
 from document_registry import build_manifest, list_documents, register_document
+from ontology.repository import AccessDenied, OntologyError, OntologyRepository
 from reproduction import assess_reproducibility
 from review_ux import (
     STEP_LABELS,
@@ -116,8 +117,10 @@ def _is_admin(user: dict) -> bool:
 # ---------- Step 1 ----------
 def render_step_documents(case: dict[str, Any], user: dict[str, Any]) -> None:
     st.markdown("#### 자료 등록")
-    can_edit = _is_maker(user, case) or _is_admin(user)
+    can_edit = _is_maker(user, case)
     locked = case.get("status") in {"APPROVED", "CLOSED"}
+    if _is_admin(user):
+        st.info("관리자는 검토 내용을 조회만 할 수 있습니다.")
 
     uploads = st.file_uploader(
         "사업계획서 · 재무제표 업로드",
@@ -130,12 +133,16 @@ def render_step_documents(case: dict[str, Any], user: dict[str, Any]) -> None:
         for f in uploads:
             content = f.getvalue() if hasattr(f, "getvalue") else f.read()
             cached.append((f.name, content))
-            doc, dup = register_document(
-                case_id=case["case_id"],
-                filename=f.name,
-                content=content,
-                uploaded_by=user["user_id"],
-            )
+            try:
+                doc, dup = register_document(
+                    case_id=case["case_id"],
+                    filename=f.name,
+                    content=content,
+                    uploaded_by=user["user_id"],
+                )
+            except PermissionError as exc:
+                st.error(str(exc))
+                continue
             write_audit(
                 action="DOCUMENT_DUPLICATE" if dup else "DOCUMENT_UPLOADED",
                 actor_id=user["user_id"],
@@ -255,8 +262,31 @@ def render_step_ai(case: dict[str, Any], user: dict[str, Any]) -> None:
     ws = st.session_state.get("workflow_state")
     signals = []
     memo = {}
+    repo = OntologyRepository(user["user_id"])
     if analyses:
-        signals = analyses[0].get("risk_signals") or []
+        findings = repo.get_risk_findings(case["case_id"], analyses[0].get("analysis_id"))
+        signals = [
+            {
+                "rule_id": f.rule_id,
+                "severity": f.severity,
+                "title": f.title,
+                "description": f.description,
+                "review_question": f.review_question,
+                "evidence": [
+                    {
+                        "source": ev.source,
+                        "source_file": ev.source_file,
+                        "period": ev.period,
+                        "metric": ev.metric,
+                        "value": ev.value,
+                        "excerpt": ev.excerpt,
+                        "location": ev.location,
+                    }
+                    for ev in repo.get_finding_evidence(case["case_id"], f.object_id)
+                ],
+            }
+            for f in findings
+        ]
         memo = analyses[0].get("review_memo") or {}
     elif ws:
         signals = ws.risk_signals or []
@@ -343,7 +373,7 @@ def render_step_ai(case: dict[str, Any], user: dict[str, Any]) -> None:
         else:
             st.caption("세션에 처리 과정이 없습니다. 저장된 분석만 있습니다.")
 
-    can_edit = _is_maker(user, case) or _is_admin(user)
+    can_edit = _is_maker(user, case)
     b1, b2 = st.columns(2)
     with b1:
         if st.button("자료 보완 요청", disabled=not can_edit or case.get("status") in {"APPROVED", "CLOSED"}):
@@ -364,7 +394,7 @@ def render_step_ai(case: dict[str, Any], user: dict[str, Any]) -> None:
 # ---------- Step 3 ----------
 def render_step_maker(case: dict[str, Any], user: dict[str, Any]) -> None:
     st.markdown("#### 담당자 확인")
-    can_edit = _is_maker(user, case) or _is_admin(user)
+    can_edit = _is_maker(user, case)
     locked = case.get("status") in {"APPROVED", "CLOSED", "CHECKER_REVIEW"}
 
     analyses = list_analyses(case_id=case["case_id"], limit=1)
@@ -523,7 +553,10 @@ def render_step_checker(case: dict[str, Any], user: dict[str, Any]) -> None:
                     st.caption(r.get("note"))
         return
 
-    can_act = _is_checker(user, case) or _is_admin(user)
+    can_act = _is_checker(user, case)
+    if _is_admin(user):
+        st.info("관리자는 검토 완료나 보완 요청을 할 수 없습니다. 조회만 가능합니다.")
+        can_act = False
     if not can_act:
         st.info("승인 담당자만 이 단계에서 확인·완료할 수 있습니다.")
         st.markdown("##### 검토 내용 (읽기)")
@@ -655,7 +688,72 @@ def render_step_checker(case: dict[str, Any], user: dict[str, Any]) -> None:
             st.warning(f"Markdown 보고서를 만들지 못했습니다: {exc}")
 
 
+def _render_relationships(case: dict[str, Any], user: dict[str, Any]) -> None:
+    repo = OntologyRepository(user["user_id"])
+    try:
+        context = repo.get_review_context(case["case_id"])
+    except (AccessDenied, OntologyError) as exc:
+        st.caption(str(exc))
+        return
+
+    st.markdown("#### 검토 관계")
+    company = context.get("company") or {}
+    reviewers = context.get("reviewers") or []
+    documents = context.get("documents") or []
+    findings = context.get("risk_findings") or []
+    reports = context.get("financial_reports") or []
+    outcome = context.get("outcome") or {}
+
+    st.write(
+        f"기업 **{company.get('company_name') or case.get('company_name')}** · "
+        f"검토번호 {case.get('case_number')} · "
+        f"문서 {len(documents)}건 · 위험 항목 {len(findings)}건"
+    )
+    if reviewers:
+        names = ", ".join(
+            f"{r.get('display_name')} ({'검토 담당자' if r.get('role') == ROLE_MAKER else '승인 담당자' if r.get('role') == ROLE_CHECKER else r.get('role')})"
+            for r in reviewers
+        )
+        st.caption(f"배정: {names}")
+
+    if reports:
+        missing = [r for r in reports if not r.get("available")]
+        if missing:
+            st.caption("저장된 재무 원본이 없어 일부 재무제표 값은 표시하지 않습니다.")
+        else:
+            years = ", ".join(str(r.get("year")) for r in reports if r.get("year"))
+            st.caption(f"저장된 재무 기준연도: {years}")
+    else:
+        st.caption("이 분석에 연결된 재무제표 저장본이 없습니다.")
+
+    if outcome.get("available"):
+        linked = outcome.get("linked_analysis_id")
+        link_txt = f" · 연결 분석 {linked[:8]}" if linked else " · 당시 분석 버전 정보 없음"
+        st.caption(f"검토 결과: {outcome.get('outcome_label')}{link_txt}")
+    else:
+        st.caption("아직 승인 담당자 검토 결과가 없습니다.")
+
+    with st.expander("연결된 객체 보기"):
+        for rel in context.get("relationships") or []:
+            st.caption(
+                f"{rel.get('source_type')} —{rel.get('link_type')}→ {rel.get('target_type')}"
+            )
+
+
 def render_review_flow(*, current_user: dict[str, Any]) -> None:
+    cid = st.session_state.get("selected_case_id")
+    if not cid:
+        st.warning("기업 검토를 선택해 주세요. 「내 검토 업무」에서 열어 주세요.")
+        return
+    try:
+        OntologyRepository(current_user["user_id"]).get_review_case(cid)
+    except AccessDenied:
+        st.error("이 검토 건을 조회할 권한이 없습니다.")
+        return
+    except OntologyError:
+        st.warning("기업 검토를 선택해 주세요. 「내 검토 업무」에서 열어 주세요.")
+        return
+
     case = _case()
     if not case:
         st.warning("기업 검토를 선택해 주세요. 「내 검토 업무」에서 열어 주세요.")
@@ -699,6 +797,8 @@ def render_review_flow(*, current_user: dict[str, Any]) -> None:
         render_step_maker(case, current_user)
     else:
         render_step_checker(case, current_user)
+
+    _render_relationships(case, current_user)
 
     with st.expander("변경 이력 · 관리 정보"):
         logs = list_audit_logs(case_id=case["case_id"], limit=20)
