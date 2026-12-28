@@ -7,11 +7,11 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from analysis.dart_client import DartClient
 from config import USE_DART_MOCK
-from dart_client import DartClient
-from database import get_user, init_db, list_users
-from review_ux import role_label
-from versioning import PROMPT_VERSION, RULE_VERSION, WORKFLOW_VERSION
+from review.review_ux import role_label
+from review.versioning import PROMPT_VERSION, RULE_VERSION, WORKFLOW_VERSION
+from storage.database import get_user, init_db, list_users
 from views.completed_view import render_completed, render_completed_detail
 from views.create_review_view import render_create_review
 from views.inbox_view import render_inbox

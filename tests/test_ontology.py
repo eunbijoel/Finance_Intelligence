@@ -7,13 +7,12 @@ from datetime import date, timedelta
 import pytest
 
 import config
-import database
-import document_registry
-from case_management import CaseError, create_case, get_case, transition_status
-from database import init_db, save_analysis
-from document_registry import register_document
 from ontology.mappings import project_financial_reports, project_risk_findings
 from ontology.repository import AccessDenied, OntologyRepository
+from review.case_management import CaseError, create_case, get_case, transition_status
+from storage import database, document_registry
+from storage.database import init_db, save_analysis
+from storage.document_registry import register_document
 
 
 @pytest.fixture

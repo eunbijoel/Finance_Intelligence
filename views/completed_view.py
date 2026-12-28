@@ -7,14 +7,14 @@ from typing import Any, Callable
 import pandas as pd
 import streamlit as st
 
-from audit_service import list_audit_logs
-from case_management import enrich_case_row, list_cases, list_comments
-from database import get_user, list_analyses
-from document_registry import list_documents
-from reproduction import assess_reproducibility
-from review_ux import status_label
+from analysis.reproduction import assess_reproducibility
 from ontology.repository import AccessDenied, OntologyRepository
-from versioning import ROLE_ADMIN
+from review.case_management import enrich_case_row, list_cases, list_comments
+from review.review_ux import status_label
+from review.versioning import ROLE_ADMIN
+from storage.audit_service import list_audit_logs
+from storage.database import get_user, list_analyses
+from storage.document_registry import list_documents
 
 
 def render_completed(*, current_user: dict[str, Any], load_company: Callable | None = None) -> None:
@@ -58,7 +58,7 @@ def render_completed(*, current_user: dict[str, Any], load_company: Callable | N
 
 
 def render_completed_detail(*, current_user: dict[str, Any]) -> None:
-    from case_management import get_case
+    from review.case_management import get_case
 
     cid = st.session_state.get("selected_case_id")
     if not cid:

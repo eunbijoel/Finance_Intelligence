@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from config import DATA_DIR
-from database import get_connection, get_user
+from storage.database import get_connection, get_user, register_transaction_file
 
 
 def _now_iso() -> str:
@@ -68,38 +68,44 @@ def register_document(
     storage.mkdir(parents=True, exist_ok=True)
     storage_path = storage / f"{document_id}{ext}"
     storage_path.write_bytes(content)
+    register_transaction_file(storage_path)
 
-    with get_connection() as conn:
-        # version = count of same filename + 1
-        row = conn.execute(
-            "SELECT COUNT(*) AS c FROM documents WHERE case_id = ? AND filename = ?",
-            (case_id, filename),
-        ).fetchone()
-        source_version = int(row["c"] or 0) + 1
-        conn.execute(
-            """
-            INSERT INTO documents (
-                document_id, case_id, filename, file_type, file_size, sha256,
-                uploaded_by, uploaded_at, analysis_id, source_version,
-                storage_path, page_count, sheet_names_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                document_id,
-                case_id,
-                filename,
-                ext.lstrip(".") or None,
-                len(content),
-                sha,
-                uploaded_by,
-                _now_iso(),
-                analysis_id,
-                source_version,
-                str(storage_path),
-                page_count,
-                json.dumps(sheet_names or [], ensure_ascii=False),
-            ),
-        )
+    try:
+        with get_connection() as conn:
+            # version = count of same filename + 1
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM documents WHERE case_id = ? AND filename = ?",
+                (case_id, filename),
+            ).fetchone()
+            source_version = int(row["c"] or 0) + 1
+            conn.execute(
+                """
+                INSERT INTO documents (
+                    document_id, case_id, filename, file_type, file_size, sha256,
+                    uploaded_by, uploaded_at, analysis_id, source_version,
+                    storage_path, page_count, sheet_names_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    document_id,
+                    case_id,
+                    filename,
+                    ext.lstrip(".") or None,
+                    len(content),
+                    sha,
+                    uploaded_by,
+                    _now_iso(),
+                    analysis_id,
+                    source_version,
+                    str(storage_path),
+                    page_count,
+                    json.dumps(sheet_names or [], ensure_ascii=False),
+                ),
+            )
+    except Exception:
+        if storage_path.exists():
+            storage_path.unlink()
+        raise
     doc = get_document(document_id)
     return doc or {}, False
 

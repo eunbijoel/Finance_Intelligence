@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from audit_service import list_audit_logs
-from case_management import get_case, list_cases, list_comments
-from database import get_analysis, get_user, list_analyses
-from document_registry import list_documents
+from review.case_management import get_case, list_cases, list_comments
+from storage.audit_service import list_audit_logs
+from storage.database import get_analysis, get_user, list_analyses
+from storage.document_registry import list_documents
 from ontology.mappings import (
     build_case_relationships,
     map_analysis,
@@ -114,7 +114,7 @@ class OntologyRepository:
         return [map_document(row) for row in list_documents(case_id)]
 
     def get_document(self, document_id: str) -> Document:
-        from document_registry import get_document
+        from storage.document_registry import get_document
 
         row = get_document(document_id)
         if not row:

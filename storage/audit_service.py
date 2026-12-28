@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from database import get_connection
+from storage.database import get_connection
 
 
 def _now_iso() -> str:
@@ -52,6 +52,28 @@ def write_audit(
             ),
         )
     return audit_id
+
+
+def write_denied_audit(
+    *,
+    action: str,
+    actor_id: str | None,
+    actor_role: str | None,
+    case_id: str | None,
+    reason: str,
+    payload: dict[str, Any] | None = None,
+) -> str:
+    """Record a rejected action after any failed mutation has been rolled back."""
+    return write_audit(
+        action="ACTION_DENIED",
+        actor_id=actor_id,
+        actor_role=actor_role,
+        case_id=case_id,
+        entity_type="action",
+        entity_id=action,
+        after={"requested_action": action, "payload_keys": sorted((payload or {}).keys())},
+        reason=reason[:500],
+    )
 
 
 def list_audit_logs(case_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:

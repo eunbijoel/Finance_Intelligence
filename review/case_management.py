@@ -6,9 +6,9 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
-from audit_service import write_audit
-from database import get_connection, get_latest_analysis_for_case, get_user, list_analyses
-from versioning import ALLOWED_TRANSITIONS, CASE_STATUSES, PRIORITIES, ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
+from review.versioning import ALLOWED_TRANSITIONS, CASE_STATUSES, PRIORITIES, ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
+from storage.audit_service import write_audit
+from storage.database import get_connection, get_latest_analysis_for_case, get_user, list_analyses, transaction
 
 
 class CaseError(Exception):
@@ -82,57 +82,58 @@ def create_case(payload: dict[str, Any], created_by: str) -> dict[str, Any]:
 
     case_id = str(uuid.uuid4())
     now = _now_iso()
-    with get_connection() as conn:
-        case_number = _case_number_for_today(conn)
-        # Ensure uniqueness under race: retry once
-        for _ in range(3):
-            exists = conn.execute(
-                "SELECT 1 FROM review_cases WHERE case_number = ?", (case_number,)
-            ).fetchone()
-            if not exists:
-                break
+    with transaction():
+        with get_connection() as conn:
             case_number = _case_number_for_today(conn)
-        conn.execute(
-            """
-            INSERT INTO review_cases (
-                case_id, case_number, company_id, company_name, stock_code,
-                application_amount, fund_purpose, loan_product,
-                application_date, due_date, priority, status,
-                maker_id, checker_id, created_by, created_at, updated_at,
-                current_analysis_id, version, closed_at, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, NULL, ?)
-            """,
-            (
-                case_id,
-                case_number,
-                payload.get("company_id") or None,
-                company_name,
-                payload.get("stock_code") or None,
-                amount_f,
-                payload.get("fund_purpose") or "",
-                payload.get("loan_product") or "",
-                app_date,
-                due_date or None,
-                priority,
-                "RECEIVED",
-                maker_id,
-                checker_id,
-                created_by,
-                now,
-                now,
-                payload.get("notes") or "",
-            ),
+            # Ensure uniqueness under race: retry once
+            for _ in range(3):
+                exists = conn.execute(
+                    "SELECT 1 FROM review_cases WHERE case_number = ?", (case_number,)
+                ).fetchone()
+                if not exists:
+                    break
+                case_number = _case_number_for_today(conn)
+            conn.execute(
+                """
+                INSERT INTO review_cases (
+                    case_id, case_number, company_id, company_name, stock_code,
+                    application_amount, fund_purpose, loan_product,
+                    application_date, due_date, priority, status,
+                    maker_id, checker_id, created_by, created_at, updated_at,
+                    current_analysis_id, version, closed_at, notes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, NULL, ?)
+                """,
+                (
+                    case_id,
+                    case_number,
+                    payload.get("company_id") or None,
+                    company_name,
+                    payload.get("stock_code") or None,
+                    amount_f,
+                    payload.get("fund_purpose") or "",
+                    payload.get("loan_product") or "",
+                    app_date,
+                    due_date or None,
+                    priority,
+                    "RECEIVED",
+                    maker_id,
+                    checker_id,
+                    created_by,
+                    now,
+                    now,
+                    payload.get("notes") or "",
+                ),
+            )
+        write_audit(
+            action="CASE_CREATED",
+            actor_id=created_by,
+            actor_role=creator.get("role"),
+            case_id=case_id,
+            entity_type="review_case",
+            entity_id=case_id,
+            after={"case_number": case_number, "status": "RECEIVED", "company_name": company_name},
         )
     case = get_case(case_id)
-    write_audit(
-        action="CASE_CREATED",
-        actor_id=created_by,
-        actor_role=get_user(created_by)["role"] if get_user(created_by) else None,
-        case_id=case_id,
-        entity_type="review_case",
-        entity_id=case_id,
-        after={"case_number": case_number, "status": "RECEIVED", "company_name": company_name},
-    )
     return case or {}
 
 
@@ -201,7 +202,7 @@ def enrich_case_row(case: dict[str, Any]) -> dict[str, Any]:
 
     analysis = None
     if case.get("current_analysis_id"):
-        from database import get_analysis
+        from storage.database import get_analysis
 
         analysis = get_analysis(case["current_analysis_id"])
     if analysis is None and case.get("case_id"):
@@ -236,6 +237,7 @@ def transition_status(
     *,
     actor_id: str,
     reason: str | None = None,
+    expected_version: int | None = None,
 ) -> dict[str, Any]:
     if new_status not in CASE_STATUSES:
         raise CaseError(f"알 수 없는 상태: {new_status}")
@@ -250,30 +252,46 @@ def transition_status(
     actor = _require_active_actor(actor_id)
     role = actor.get("role")
     _assert_transition_permission(case, old, new_status, actor_id, role)
+    if expected_version is not None and int(case.get("version") or 0) != int(expected_version):
+        raise CaseError("다른 변경이 먼저 반영되었습니다. 화면을 새로고침해 주세요.")
 
     now = _now_iso()
     closed_at = now if new_status == "CLOSED" else None
-    with get_connection() as conn:
-        conn.execute(
-            """
-            UPDATE review_cases
-            SET status = ?, updated_at = ?, version = version + 1,
-                closed_at = COALESCE(?, closed_at)
-            WHERE case_id = ?
-            """,
-            (new_status, now, closed_at, case_id),
+    with transaction():
+        with get_connection() as conn:
+            if expected_version is None:
+                conn.execute(
+                    """
+                    UPDATE review_cases
+                    SET status = ?, updated_at = ?, version = version + 1,
+                        closed_at = COALESCE(?, closed_at)
+                    WHERE case_id = ?
+                    """,
+                    (new_status, now, closed_at, case_id),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    UPDATE review_cases
+                    SET status = ?, updated_at = ?, version = version + 1,
+                        closed_at = COALESCE(?, closed_at)
+                    WHERE case_id = ? AND version = ?
+                    """,
+                    (new_status, now, closed_at, case_id, int(expected_version)),
+                )
+                if cur.rowcount != 1:
+                    raise CaseError("다른 변경이 먼저 반영되었습니다. 화면을 새로고침해 주세요.")
+        write_audit(
+            action="STATUS_CHANGED",
+            actor_id=actor_id,
+            actor_role=role,
+            case_id=case_id,
+            entity_type="review_case",
+            entity_id=case_id,
+            before={"status": old},
+            after={"status": new_status},
+            reason=reason,
         )
-    write_audit(
-        action="STATUS_CHANGED",
-        actor_id=actor_id,
-        actor_role=role,
-        case_id=case_id,
-        entity_type="review_case",
-        entity_id=case_id,
-        before={"status": old},
-        after={"status": new_status},
-        reason=reason,
-    )
     return get_case(case_id) or {}
 
 
@@ -363,44 +381,49 @@ def add_comment(
     author = _require_active_actor(author_id)
     if author.get("role") == ROLE_ADMIN:
         raise CaseError("관리자는 검토 의견을 등록할 수 없습니다.")
+    if not get_case(case_id):
+        raise CaseError("심사 건을 찾을 수 없습니다.")
+    # Ignore caller-supplied role; persist the authenticated role.
+    author_role = author.get("role") or author_role
     if not (comment or "").strip() and comment_type in {
         "CHECKER_CHANGES_REQUESTED",
         "MAKER_OPINION",
     }:
         raise CaseError("의견 내용은 필수입니다.")
     comment_id = str(uuid.uuid4())
-    with get_connection() as conn:
-        conn.execute(
-            """
-            INSERT INTO review_comments (
-                comment_id, case_id, analysis_id, author_id, author_role,
-                comment_type, original_text, revised_text, comment, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                comment_id,
-                case_id,
-                analysis_id,
-                author_id,
-                author_role,
-                comment_type,
-                original_text,
-                revised_text,
-                comment,
-                _now_iso(),
-            ),
+    with transaction():
+        with get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO review_comments (
+                    comment_id, case_id, analysis_id, author_id, author_role,
+                    comment_type, original_text, revised_text, comment, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    comment_id,
+                    case_id,
+                    analysis_id,
+                    author_id,
+                    author_role,
+                    comment_type,
+                    original_text,
+                    revised_text,
+                    comment,
+                    _now_iso(),
+                ),
+            )
+        write_audit(
+            action="COMMENT_ADDED",
+            actor_id=author_id,
+            actor_role=author_role,
+            case_id=case_id,
+            analysis_id=analysis_id,
+            entity_type="review_comment",
+            entity_id=comment_id,
+            after={"comment_type": comment_type},
+            reason=(comment or "")[:200],
         )
-    write_audit(
-        action="COMMENT_ADDED",
-        actor_id=author_id,
-        actor_role=author_role,
-        case_id=case_id,
-        analysis_id=analysis_id,
-        entity_type="review_comment",
-        entity_id=comment_id,
-        after={"comment_type": comment_type},
-        reason=(comment or "")[:200],
-    )
     return comment_id
 
 

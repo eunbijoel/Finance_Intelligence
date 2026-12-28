@@ -7,7 +7,7 @@ from typing import Any
 import pandas as pd
 
 from config import RISK_THRESHOLDS
-from document_parser import get_field_entries, get_field_primary_content
+from analysis.document_parser import get_field_entries, get_field_primary_content
 
 
 def _safe_div(numerator: float | None, denominator: float | None) -> float | None:

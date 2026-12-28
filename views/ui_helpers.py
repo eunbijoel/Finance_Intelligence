@@ -7,7 +7,7 @@ from typing import Any
 
 import pandas as pd
 
-from financial_analysis import compute_ratio_changes, compute_yoy_changes
+from analysis.financial_analysis import compute_ratio_changes, compute_yoy_changes
 
 FINANCIAL_LABELS = {
     "year": "연도",

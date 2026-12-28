@@ -19,9 +19,9 @@ from config import (
     OLLAMA_BASE_URL,
     RISK_THRESHOLDS,
 )
-from dart_client import DartClient
-from document_parser import extract_business_fields, merge_document_fields, parse_uploaded_file, get_field_primary_content
-from financial_analysis import (
+from analysis.dart_client import DartClient
+from analysis.document_parser import extract_business_fields, merge_document_fields, parse_uploaded_file, get_field_primary_content
+from analysis.financial_analysis import (
     calculate_ratios,
     compare_analyses,
     compute_ratio_changes,
@@ -30,13 +30,13 @@ from financial_analysis import (
     run_cross_validation,
     verify_claims,
 )
-from database import get_latest_analysis, next_analysis_version, save_analysis
-from versioning import (
+from review.versioning import (
     PROMPT_VERSION,
     RULE_VERSION,
     SYSTEM_PROMPT_TEMPLATE,
     WORKFLOW_VERSION,
 )
+from storage.database import get_latest_analysis, next_analysis_version, save_analysis
 import hashlib
 
 
@@ -423,31 +423,34 @@ def step_save_approved(
         "prompt_hash": prompt_hash,
     }
     if created_by:
-        from database import get_user
+        from storage.database import get_user
 
         actor = get_user(created_by)
         if actor and actor.get("role") == "ADMIN":
             raise PermissionError("관리자는 분석을 저장할 수 없습니다.")
         if actor and not actor.get("active"):
             raise PermissionError("비활성 사용자는 분석을 저장할 수 없습니다.")
-    analysis_id = save_analysis(record)
-    if case_id:
-        from case_management import set_current_analysis
-        from audit_service import write_audit
-        from database import get_user
+    from storage.database import transaction
 
-        set_current_analysis(case_id, analysis_id)
-        actor = get_user(created_by) if created_by else None
-        write_audit(
-            action="ANALYSIS_RUN",
-            actor_id=created_by,
-            actor_role=(actor or {}).get("role"),
-            case_id=case_id,
-            analysis_id=analysis_id,
-            entity_type="analysis",
-            entity_id=analysis_id,
-            after={"analysis_version": analysis_version, "approved": approved},
-        )
+    with transaction():
+        analysis_id = save_analysis(record)
+        if case_id:
+            from review.case_management import set_current_analysis
+            from storage.audit_service import write_audit
+            from storage.database import get_user
+
+            set_current_analysis(case_id, analysis_id)
+            actor = get_user(created_by) if created_by else None
+            write_audit(
+                action="ANALYSIS_RUN",
+                actor_id=created_by,
+                actor_role=(actor or {}).get("role"),
+                case_id=case_id,
+                analysis_id=analysis_id,
+                entity_type="analysis",
+                entity_id=analysis_id,
+                after={"analysis_version": analysis_version, "approved": approved},
+            )
     state.step_statuses["save_approved"] = "COMPLETED" if approved else "NEEDS_REVIEW"
     return analysis_id
 

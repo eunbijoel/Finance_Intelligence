@@ -7,10 +7,14 @@ from pathlib import Path
 
 import pytest
 
-import audit_service
 import config
-import database
-from case_management import (
+from analysis.reproduction import (
+    NOT_REPRODUCIBLE,
+    PARTIALLY_REPRODUCIBLE,
+    REPRODUCIBLE,
+    assess_reproducibility,
+)
+from review.case_management import (
     CaseError,
     add_comment,
     can_request_checker,
@@ -19,21 +23,16 @@ from case_management import (
     list_cases,
     transition_status,
 )
-from database import (
+from review.versioning import ALLOWED_TRANSITIONS, PROMPT_VERSION, RULE_VERSION, WORKFLOW_VERSION
+from storage import audit_service, database
+from storage.database import (
     get_analysis,
     init_db,
     list_analyses,
     next_analysis_version,
     save_analysis,
 )
-from document_registry import compute_sha256, find_duplicate, register_document
-from reproduction import (
-    NOT_REPRODUCIBLE,
-    PARTIALLY_REPRODUCIBLE,
-    REPRODUCIBLE,
-    assess_reproducibility,
-)
-from versioning import ALLOWED_TRANSITIONS, PROMPT_VERSION, RULE_VERSION, WORKFLOW_VERSION
+from storage.document_registry import compute_sha256, find_duplicate, register_document
 
 
 SECRET_KEYS = {"api_key", "API_KEY", "password", "token", "secret", "LLM_API_KEY"}
@@ -237,7 +236,7 @@ def test_reproducibility_assessment(db):
     cid = case["case_id"]
     content = b"doc-for-repro"
     register_document(case_id=cid, filename="a.txt", content=content, uploaded_by="maker01")
-    from document_registry import build_manifest
+    from storage.document_registry import build_manifest
 
     aid = save_analysis(
         {
@@ -347,7 +346,7 @@ def test_case_analysis_isolation(db):
 
 
 def test_transition_map_covers_statuses():
-    from versioning import CASE_STATUSES
+    from review.versioning import CASE_STATUSES
 
     for s in CASE_STATUSES:
         assert s in ALLOWED_TRANSITIONS

@@ -7,10 +7,11 @@ from typing import Any, Callable
 
 import streamlit as st
 
-from case_management import CaseError, create_case
-from dart_client import DartClient
-from database import list_users
-from versioning import PRIORITIES, ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
+from analysis.dart_client import DartClient
+from governance.action_gateway import ActionDenied, ActionError, execute_action
+from governance.context import human_actor
+from review.versioning import PRIORITIES, ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
+from storage.database import list_users
 
 
 def render_create_review(*, current_user: dict[str, Any], load_company: Callable | None = None) -> None:
@@ -70,7 +71,10 @@ def render_create_review(*, current_user: dict[str, Any], load_company: Callable
                 stock_code = co.get("stock_code")
 
         try:
-            case = create_case(
+            outcome = execute_action(
+                human_actor(current_user["user_id"]),
+                "CreateReviewCase",
+                None,
                 {
                     "company_name": company_name.strip(),
                     "company_id": company_id,
@@ -85,8 +89,8 @@ def render_create_review(*, current_user: dict[str, Any], load_company: Callable
                     "checker_id": checker_id,
                     "notes": notes or "",
                 },
-                created_by=current_user["user_id"],
             )
+            case = outcome["result"]["case"]
             st.session_state.selected_case_id = case["case_id"]
             st.session_state.nav_page = "review_flow"
             st.session_state.review_step_override = 1
@@ -94,5 +98,5 @@ def render_create_review(*, current_user: dict[str, Any], load_company: Callable
                 load_company(stock_code or company_name)
             st.success(f"기업 검토가 시작되었습니다: {case['company_name']}")
             st.rerun()
-        except CaseError as exc:
+        except (ActionDenied, ActionError) as exc:
             st.error(str(exc))

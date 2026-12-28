@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from database import get_analysis
-from document_registry import build_manifest
-from versioning import PROMPT_VERSION, RULE_VERSION, WORKFLOW_VERSION
 from config import LLM_MODEL, LLM_PROVIDER
+from review.versioning import PROMPT_VERSION, RULE_VERSION, WORKFLOW_VERSION
+from storage.database import get_analysis
+from storage.document_registry import build_manifest
 
 
 REPRODUCIBLE = "REPRODUCIBLE"

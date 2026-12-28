@@ -124,20 +124,13 @@ streamlit run app.py --server.port 8506
 ```
 finance_intelligence/
 ├── app.py                 # 화면 셸 (사이드바·라우팅)
-├── review_ux.py           # 쉬운 표시 문구 · 4단계 결정
-├── views/                 # 내 업무 / 생성 / 4단계 / 완료
-├── case_management.py     # 기업 검토·상태·의견
-├── audit_service.py       # 감사로그
-├── document_registry.py   # 파일 해시·업로드
-├── versioning.py          # 버전·역할·상태 상수
-├── reproduction.py        # 이전 분석 비교
-├── dart_client.py
-├── document_parser.py
-├── financial_analysis.py
-├── agent_workflow.py
-├── database.py
 ├── config.py
-├── ui_helpers.py
+├── views/                 # 내 업무 / 생성 / 4단계 / 완료
+├── review/                # 검토 건, 상태, 의견, 표시 문구
+├── analysis/              # DART, 문서 파싱, 비율, 워크플로
+├── storage/               # DB, 업로드, 감사로그
+├── ontology/              # 검토 객체와 관계 조회
+├── governance/            # 업무 변경 게이트웨이
 ├── data/
 └── tests/
 ```

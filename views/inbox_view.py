@@ -7,17 +7,17 @@ from typing import Any, Callable
 import pandas as pd
 import streamlit as st
 
-from case_management import enrich_case_row, inbox_summary, list_cases, list_comments
-from database import list_analyses, list_users
-from document_registry import list_documents
-from review_ux import (
+from ontology.repository import OntologyRepository
+from review.case_management import enrich_case_row, inbox_summary, list_cases, list_comments
+from review.review_ux import (
     STEP_LABELS,
     determine_review_step,
     next_action_label,
     status_label,
 )
-from ontology.repository import OntologyRepository
-from versioning import CASE_STATUSES, PRIORITIES, ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
+from review.versioning import CASE_STATUSES, PRIORITIES, ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
+from storage.database import list_analyses, list_users
+from storage.document_registry import list_documents
 
 
 def _open_case(case: dict[str, Any], load_company: Callable | None = None) -> None:

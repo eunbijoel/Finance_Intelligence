@@ -7,10 +7,10 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from agent_workflow import step_verify_evidence, WorkflowState
-from dart_client import disclosure_date_range
-from document_parser import merge_document_fields, extract_business_fields, parse_uploaded_file
-from financial_analysis import (
+from analysis.agent_workflow import step_verify_evidence, WorkflowState
+from analysis.dart_client import disclosure_date_range
+from analysis.document_parser import merge_document_fields, extract_business_fields, parse_uploaded_file
+from analysis.financial_analysis import (
     calculate_ratios,
     compare_analyses,
     detect_risk_signals,
@@ -19,8 +19,8 @@ from financial_analysis import (
     compute_yoy_changes,
     _extract_numeric_from_text,
 )
-from database import init_db, save_analysis, get_latest_analysis, get_analysis
-from ui_helpers import format_krw_amount, generate_markdown_report
+from storage.database import init_db, save_analysis, get_latest_analysis, get_analysis
+from views.ui_helpers import format_krw_amount, generate_markdown_report
 
 
 @pytest.fixture
@@ -89,7 +89,9 @@ def test_compare_analyses():
 
 
 def test_save_and_reload_analysis(tmp_path, monkeypatch):
-    import config, database
+    import config
+    from storage import database
+
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "test.db")
     init_db()
@@ -179,7 +181,7 @@ def test_ollama_default_config():
 
 
 def test_suggest_companies_limit_and_order():
-    from dart_client import DartClient
+    from analysis.dart_client import DartClient
 
     client = DartClient(use_mock=True)
     suggestions = client.suggest_companies("삼성", limit=5)
@@ -190,7 +192,7 @@ def test_suggest_companies_limit_and_order():
 
 
 def test_suggest_companies_stock_code():
-    from dart_client import DartClient
+    from analysis.dart_client import DartClient
 
     client = DartClient(use_mock=True)
     suggestions = client.suggest_companies("005930", limit=3)

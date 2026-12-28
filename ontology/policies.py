@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from database import get_user
-from versioning import ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
+from review.versioning import ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
+from storage.database import get_user
 
 
 class AccessDenied(Exception):

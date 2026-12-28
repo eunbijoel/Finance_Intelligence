@@ -9,23 +9,19 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from agent_workflow import WorkflowState, run_workflow, step_save_approved
-from audit_service import list_audit_logs, write_audit
-from case_management import (
-    CaseError,
-    add_comment,
+from analysis.agent_workflow import WorkflowState
+from analysis.document_parser import extract_business_fields, get_field_entries, parse_uploaded_file
+from analysis.reproduction import assess_reproducibility
+from governance.action_gateway import ActionDenied, ActionError, execute_action
+from governance.context import human_actor
+from ontology.repository import AccessDenied, OntologyError, OntologyRepository
+from review.case_management import (
     can_request_checker,
     enrich_case_row,
     get_case,
     list_comments,
-    transition_status,
 )
-from database import get_analysis, get_user, list_analyses
-from document_parser import extract_business_fields, get_field_entries, parse_uploaded_file
-from document_registry import build_manifest, list_documents, register_document
-from ontology.repository import AccessDenied, OntologyError, OntologyRepository
-from reproduction import assess_reproducibility
-from review_ux import (
+from review.review_ux import (
     STEP_LABELS,
     case_subtitle,
     classify_risk_signals,
@@ -35,14 +31,17 @@ from review_ux import (
     status_label,
     step_states,
 )
-from ui_helpers import (
+from review.versioning import ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
+from storage.audit_service import list_audit_logs
+from storage.database import get_analysis, get_user, list_analyses
+from storage.document_registry import build_manifest, list_documents
+from views.ui_helpers import (
     format_disclosures_display,
     format_financials_display,
     format_ratios_table,
     generate_markdown_report,
     report_filename,
 )
-from versioning import ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
 
 FIELD_LABELS = {
     "company_overview": "기업 개요",
@@ -134,24 +133,18 @@ def render_step_documents(case: dict[str, Any], user: dict[str, Any]) -> None:
             content = f.getvalue() if hasattr(f, "getvalue") else f.read()
             cached.append((f.name, content))
             try:
-                doc, dup = register_document(
-                    case_id=case["case_id"],
-                    filename=f.name,
-                    content=content,
-                    uploaded_by=user["user_id"],
+                outcome = execute_action(
+                    human_actor(user["user_id"]),
+                    "RegisterDocument",
+                    case["case_id"],
+                    {"filename": f.name, "content": content},
+                    expected_version=case.get("version"),
                 )
-            except PermissionError as exc:
+            except (ActionDenied, ActionError) as exc:
                 st.error(str(exc))
                 continue
-            write_audit(
-                action="DOCUMENT_DUPLICATE" if dup else "DOCUMENT_UPLOADED",
-                actor_id=user["user_id"],
-                actor_role=user.get("role"),
-                case_id=case["case_id"],
-                entity_type="document",
-                entity_id=doc.get("document_id"),
-                after={"filename": f.name, "sha256": (doc.get("sha256") or "")[:16]},
-            )
+            doc = outcome["result"]["document"]
+            dup = outcome["result"]["duplicate"]
             if dup:
                 st.warning(f"이미 등록된 파일과 내용이 같습니다: {f.name}")
             else:
@@ -223,11 +216,6 @@ def render_step_documents(case: dict[str, Any], user: dict[str, Any]) -> None:
 
     can_start = bool(docs) and can_edit and not locked
     if st.button("AI 검토 시작", type="primary", disabled=not can_start):
-        if case.get("status") in {"RECEIVED", "DOCUMENT_REQUESTED"}:
-            try:
-                transition_status(case["case_id"], "IN_REVIEW", actor_id=user["user_id"], reason="AI 검토 시작")
-            except CaseError:
-                pass
         q = case.get("stock_code") or case.get("company_name") or st.session_state.get("company_query", "")
         uploads_bytes = list(st.session_state.get("cached_uploads") or [])
         if not uploads_bytes:
@@ -235,22 +223,35 @@ def render_step_documents(case: dict[str, Any], user: dict[str, Any]) -> None:
                 path = d.get("storage_path")
                 if path and Path(path).exists():
                     uploads_bytes.append((d["filename"], Path(path).read_bytes()))
-        with st.spinner("AI 검토 실행 중…"):
-            state = run_workflow(q, uploads_bytes)
-            st.session_state.workflow_state = state
-            if state.company:
-                st.session_state.company = state.company
-                st.session_state.financials = state.financials
-                st.session_state.disclosures = state.disclosures
-            if state.workflow_status != "NEEDS_MORE_INFORMATION":
-                aid = step_save_approved(
-                    state,
-                    approved=False,
-                    case_id=case["case_id"],
-                    created_by=user["user_id"],
-                    document_manifest=build_manifest(case["case_id"]),
+        try:
+            with st.spinner("AI 검토 실행 중…"):
+                run_outcome = execute_action(
+                    human_actor(user["user_id"]),
+                    "RunAnalysis",
+                    case["case_id"],
+                    {"company_query": q, "uploads": uploads_bytes, "reason": "AI 검토 시작"},
+                    expected_version=case.get("version"),
                 )
-                st.session_state.last_analysis_id = aid
+                state = run_outcome["result"]["state"]
+                st.session_state.workflow_state = state
+                if state.company:
+                    st.session_state.company = state.company
+                    st.session_state.financials = state.financials
+                    st.session_state.disclosures = state.disclosures
+                if state.workflow_status != "NEEDS_MORE_INFORMATION":
+                    save_outcome = execute_action(
+                        human_actor(user["user_id"]),
+                        "SaveAnalysis",
+                        case["case_id"],
+                        {
+                            "state": state,
+                            "document_manifest": build_manifest(case["case_id"]),
+                        },
+                    )
+                    st.session_state.last_analysis_id = save_outcome["result"]["analysis_id"]
+        except (ActionDenied, ActionError) as exc:
+            st.error(str(exc))
+            return
         st.session_state.review_step_override = 2
         st.rerun()
 
@@ -378,12 +379,16 @@ def render_step_ai(case: dict[str, Any], user: dict[str, Any]) -> None:
     with b1:
         if st.button("자료 보완 요청", disabled=not can_edit or case.get("status") in {"APPROVED", "CLOSED"}):
             try:
-                transition_status(
-                    case["case_id"], "DOCUMENT_REQUESTED", actor_id=user["user_id"], reason="자료 보완 요청"
+                execute_action(
+                    human_actor(user["user_id"]),
+                    "RequestAdditionalDocuments",
+                    case["case_id"],
+                    {"reason": "자료 보완 요청"},
+                    expected_version=case.get("version"),
                 )
                 st.session_state.review_step_override = 1
                 st.rerun()
-            except CaseError as exc:
+            except (ActionDenied, ActionError) as exc:
                 st.error(str(exc))
     with b2:
         if st.button("검토 의견 작성", type="primary", disabled=not can_edit):
@@ -431,12 +436,16 @@ def render_step_maker(case: dict[str, Any], user: dict[str, Any]) -> None:
     with b1:
         if st.button("자료 보완 요청", disabled=not can_edit or locked):
             try:
-                transition_status(
-                    case["case_id"], "DOCUMENT_REQUESTED", actor_id=user["user_id"], reason="자료 보완"
+                execute_action(
+                    human_actor(user["user_id"]),
+                    "RequestAdditionalDocuments",
+                    case["case_id"],
+                    {"reason": "자료 보완"},
+                    expected_version=case.get("version"),
                 )
                 st.session_state.review_step_override = 1
                 st.rerun()
-            except CaseError as exc:
+            except (ActionDenied, ActionError) as exc:
                 st.error(str(exc))
     with b2:
         if st.button("임시 저장", disabled=not can_edit or locked):
@@ -444,29 +453,33 @@ def render_step_maker(case: dict[str, Any], user: dict[str, Any]) -> None:
                 st.error("담당자 의견을 입력해 주세요.")
             else:
                 try:
-                    add_comment(
-                        case_id=case["case_id"],
-                        author_id=user["user_id"],
-                        author_role=user.get("role") or ROLE_MAKER,
-                        comment_type="MAKER_OPINION",
-                        comment=opinion,
-                        analysis_id=analysis.get("analysis_id"),
-                        original_text=ai_text,
-                        revised_text=revised_ai or opinion,
+                    execute_action(
+                        human_actor(user["user_id"]),
+                        "AddComment",
+                        case["case_id"],
+                        {
+                            "comment_type": "MAKER_OPINION",
+                            "comment": opinion,
+                            "analysis_id": analysis.get("analysis_id"),
+                            "original_text": ai_text,
+                            "revised_text": revised_ai or opinion,
+                        },
+                        expected_version=case.get("version"),
                     )
-                    # also persist on analysis if workflow present
                     ws = st.session_state.get("workflow_state")
                     if ws:
-                        step_save_approved(
-                            ws,
-                            user_edits=opinion,
-                            approved=False,
-                            case_id=case["case_id"],
-                            created_by=user["user_id"],
-                            document_manifest=build_manifest(case["case_id"]),
+                        execute_action(
+                            human_actor(user["user_id"]),
+                            "SaveAnalysis",
+                            case["case_id"],
+                            {
+                                "state": ws,
+                                "user_edits": opinion,
+                                "document_manifest": build_manifest(case["case_id"]),
+                            },
                         )
                     st.success("임시 저장되었습니다.")
-                except CaseError as exc:
+                except (ActionDenied, ActionError) as exc:
                     st.error(str(exc))
     with b3:
         if st.button(
@@ -478,37 +491,23 @@ def render_step_maker(case: dict[str, Any], user: dict[str, Any]) -> None:
                 st.error("담당자 의견이 필요합니다.")
             else:
                 try:
-                    add_comment(
-                        case_id=case["case_id"],
-                        author_id=user["user_id"],
-                        author_role=user.get("role") or ROLE_MAKER,
-                        comment_type="MAKER_OPINION",
-                        comment=opinion + (("\n\n확인 질문:\n" + q_edit) if q_edit.strip() else ""),
-                        analysis_id=analysis.get("analysis_id"),
-                        original_text=ai_text,
-                        revised_text=revised_ai or opinion,
+                    execute_action(
+                        human_actor(user["user_id"]),
+                        "SubmitForCheckerReview",
+                        case["case_id"],
+                        {
+                            "comment": opinion + (("\n\n확인 질문:\n" + q_edit) if q_edit.strip() else ""),
+                            "analysis_id": analysis.get("analysis_id"),
+                            "original_text": ai_text,
+                            "revised_text": revised_ai or opinion,
+                            "reason": "승인 담당자에게 전달",
+                        },
+                        expected_version=case.get("version"),
                     )
-                    fresh = get_case(case["case_id"]) or case
-                    st_now = fresh.get("status")
-                    if st_now in {"RECEIVED", "DOCUMENT_REQUESTED", "CHANGES_REQUESTED"}:
-                        transition_status(
-                            case["case_id"], "IN_REVIEW", actor_id=user["user_id"], reason="담당자 검토 재개"
-                        )
-                    ok2, issues2 = can_request_checker(case["case_id"])
-                    if not ok2:
-                        for iss in issues2:
-                            st.warning(iss)
-                    else:
-                        transition_status(
-                            case["case_id"],
-                            "CHECKER_REVIEW",
-                            actor_id=user["user_id"],
-                            reason="승인 담당자에게 전달",
-                        )
-                        st.session_state.review_step_override = 4
-                        st.success("승인 담당자에게 전달되었습니다.")
-                        st.rerun()
-                except CaseError as exc:
+                    st.session_state.review_step_override = 4
+                    st.success("승인 담당자에게 전달되었습니다.")
+                    st.rerun()
+                except (ActionDenied, ActionError) as exc:
                     st.error(str(exc))
         ok, issues = can_request_checker(case["case_id"])
         if not ok and can_edit:
@@ -599,31 +598,22 @@ def render_step_checker(case: dict[str, Any], user: dict[str, Any]) -> None:
                 st.error("보완 요청 시 의견은 필수입니다.")
             else:
                 try:
-                    add_comment(
-                        case_id=case["case_id"],
-                        author_id=user["user_id"],
-                        author_role=user.get("role") or ROLE_CHECKER,
-                        comment_type="CHECKER_CHANGES_REQUESTED",
-                        comment=reason,
-                        analysis_id=analysis["analysis_id"],
-                        original_text=ai_text,
-                        revised_text=maker_text,
-                    )
-                    transition_status(
-                        case["case_id"], "CHANGES_REQUESTED", actor_id=user["user_id"], reason=reason
-                    )
-                    write_audit(
-                        action="CHECKER_CHANGES_REQUESTED",
-                        actor_id=user["user_id"],
-                        actor_role=user.get("role"),
-                        case_id=case["case_id"],
-                        analysis_id=analysis["analysis_id"],
-                        reason=reason,
+                    execute_action(
+                        human_actor(user["user_id"]),
+                        "RequestChanges",
+                        case["case_id"],
+                        {
+                            "reason": reason,
+                            "analysis_id": analysis["analysis_id"],
+                            "original_text": ai_text,
+                            "revised_text": maker_text,
+                        },
+                        expected_version=case.get("version"),
                     )
                     st.session_state.review_step_override = 3
                     st.success("보완 요청이 전달되었습니다.")
                     st.rerun()
-                except CaseError as exc:
+                except (ActionDenied, ActionError) as exc:
                     st.error(str(exc))
     with b2:
         if st.button("검토 완료", type="primary", disabled=case.get("status") != "CHECKER_REVIEW"):
@@ -631,28 +621,19 @@ def render_step_checker(case: dict[str, Any], user: dict[str, Any]) -> None:
                 st.error("확인 항목을 모두 선택해 주세요.")
             else:
                 try:
-                    add_comment(
-                        case_id=case["case_id"],
-                        author_id=user["user_id"],
-                        author_role=user.get("role") or ROLE_CHECKER,
-                        comment_type="CHECKER_APPROVAL",
-                        comment=reason or "검토 완료",
-                        analysis_id=analysis["analysis_id"],
-                    )
-                    transition_status(
-                        case["case_id"], "APPROVED", actor_id=user["user_id"], reason=reason or "검토 완료"
-                    )
-                    write_audit(
-                        action="CHECKER_APPROVED",
-                        actor_id=user["user_id"],
-                        actor_role=user.get("role"),
-                        case_id=case["case_id"],
-                        analysis_id=analysis["analysis_id"],
-                        reason=reason,
+                    execute_action(
+                        human_actor(user["user_id"]),
+                        "CompleteReview",
+                        case["case_id"],
+                        {
+                            "reason": reason or "검토 완료",
+                            "analysis_id": analysis["analysis_id"],
+                        },
+                        expected_version=case.get("version"),
                     )
                     st.success("검토가 완료되었습니다. (대출 승인 아님)")
                     st.rerun()
-                except CaseError as exc:
+                except (ActionDenied, ActionError) as exc:
                     st.error(str(exc))
 
     ws = st.session_state.get("workflow_state")

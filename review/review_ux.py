@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from versioning import ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
+from review.versioning import ROLE_ADMIN, ROLE_CHECKER, ROLE_MAKER
 
 # UI display labels — internal status codes stay the same
 STATUS_UI_LABELS = {

@@ -17,7 +17,7 @@ from ontology.models import (
     ReviewOutcome,
     RiskFinding,
 )
-from review_ux import status_label
+from review.review_ux import status_label
 
 FINANCIAL_FIELDS = (
     "revenue",

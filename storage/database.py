@@ -5,21 +5,93 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import Any
+from pathlib import Path
+from typing import Any, Iterator
 
 from config import DATA_DIR, DB_PATH
+
+_TX_CONN: ContextVar[sqlite3.Connection | None] = ContextVar("fi_tx_conn", default=None)
+_TX_FILES: ContextVar[list[Path] | None] = ContextVar("fi_tx_files", default=None)
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def get_connection() -> sqlite3.Connection:
+def _open_connection() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+class _ConnectionLease:
+    """Context manager compatible with existing `with get_connection()` callers."""
+
+    def __init__(self, conn: sqlite3.Connection, *, shared: bool) -> None:
+        self._conn = conn
+        self._shared = shared
+
+    def __enter__(self) -> sqlite3.Connection:
+        return self._conn
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self._shared:
+            return None
+        try:
+            if exc_type is None:
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+        finally:
+            self._conn.close()
+        return None
+
+
+def get_connection() -> _ConnectionLease:
+    active = _TX_CONN.get()
+    if active is not None:
+        return _ConnectionLease(active, shared=True)
+    return _ConnectionLease(_open_connection(), shared=False)
+
+
+def register_transaction_file(path: Path) -> None:
+    files = _TX_FILES.get()
+    if files is not None:
+        files.append(path)
+
+
+@contextmanager
+def transaction() -> Iterator[sqlite3.Connection]:
+    """Commit nested writes together. Roll back DB changes and new upload files on failure."""
+    existing = _TX_CONN.get()
+    if existing is not None:
+        yield existing
+        return
+
+    conn = _open_connection()
+    files: list[Path] = []
+    conn_token = _TX_CONN.set(conn)
+    files_token = _TX_FILES.set(files)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        for path in files:
+            try:
+                if path.exists():
+                    path.unlink()
+            except OSError:
+                pass
+        raise
+    finally:
+        _TX_FILES.reset(files_token)
+        _TX_CONN.reset(conn_token)
+        conn.close()
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
