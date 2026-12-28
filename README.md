@@ -4,11 +4,6 @@
 
 OpenDART의 실제 데이터를 이용해 기업, 재무제표, 공시, 주주, 출자 기업의 관계를 검색하고 그래프로 확인하는 도구입니다. 기존 기업 검토 기능에서는 재무 데이터와 업로드 문서를 분석해 검토 메모 초안, 확인 질문, 위험 신호를 만들 수 있습니다.
 
-> **중요**  
-> 이 SW는 **대출을 자동으로 승인/거절하지 않습니다.**  
-> 신용등급·한도·투자 추천도 하지 않습니다.  
-> 화면의 「검토 완료」는 **자료와 검토 메모를 승인 담당자가 확인 완료했다**는 뜻입니다.
-
 ---
 
 ## 실행
@@ -18,7 +13,7 @@ OpenDART의 실제 데이터를 이용해 기업, 재무제표, 공시, 주주, 
 ```bash
 cd ~/finance_intelligence
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
-streamlit run app.py --server.port 8506
+streamlit run app.py
 ```
 
 처음 실행할 때는 가상환경을 만들고 필요한 패키지를 설치합니다.
@@ -29,8 +24,6 @@ python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
-
-브라우저: `http://localhost:8506`
 
 기업 정보 탐색에는 프로젝트 루트의 `.env`에 `DART_API_KEY`가 필요합니다. [설정](#설정-env)을 참고하세요.
 
@@ -169,7 +162,6 @@ finance_intelligence/
 ## 알아두면 좋은 점
 
 - 실제 로그인(SSO)·전자결재는 **없습니다**
-- 「검토 완료」≠ 대출 승인
 - 기술 정보(해시·버전 ID)는 기본 화면에 보이지 않지만 기능은 그대로입니다
 
 질문이나 개선 아이디어는 이슈/PR로 남겨 주세요.

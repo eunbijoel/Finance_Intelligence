@@ -4,10 +4,6 @@
 
 A tool for searching and visualizing relationships between companies, financial statements, disclosures, shareholders, and investees using real OpenDART data. The existing company review workflow also analyzes financial data and uploaded documents to draft reviewer memos, follow-up questions, and risk signals.
 
-> **Important**  
-> This software does **not** automatically approve or reject loans.  
-> On-screen **Review complete** means that the approver finished checking the materials and memo.
-
 ---
 
 ## Run
@@ -15,7 +11,7 @@ A tool for searching and visualizing relationships between companies, financial 
 ```bash
 cd ~/finance_intelligence
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
-streamlit run app.py --server.port 8506
+streamlit run app.py
 ```
 
 For the first run, create the virtual environment and install the dependencies:
@@ -27,7 +23,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Open `http://localhost:8506`. Company exploration requires `DART_API_KEY` in the project's `.env` file.
+Company exploration requires `DART_API_KEY` in the project's `.env` file.
 
 ---
 
