@@ -349,3 +349,104 @@ def load_company(corp_code: str) -> dict[str, Any]:
         "fetched_at": now().strftime("%Y-%m-%d %H:%M:%S"),
     }
 
+
+def build_graph(data: dict[str, Any]) -> dict[str, Any]:
+    company = data["company"]
+    nodes: dict[str, dict[str, Any]] = {}
+    edges: list[dict[str, str]] = []
+
+    def add(node_id: str, kind: str, label: str, details: dict[str, Any], receipt: str | None = None) -> str:
+        nodes[node_id] = {
+            "id": node_id,
+            "type": kind,
+            "label": label,
+            "details": {k: v for k, v in details.items() if v not in (None, "", "-")},
+            "url": dart_url(receipt),
+        }
+        return node_id
+
+    def link(source: str, target: str, label: str) -> None:
+        edges.append({"source": source, "target": target, "label": label})
+
+    root = add("company", "기업", company.get("corp_name") or "", {
+        "영문명": company.get("corp_name_eng"),
+        "종목코드": company.get("stock_code"),
+        "DART 고유번호": company.get("corp_code"),
+        "대표자": company.get("ceo_nm"),
+        "설립일": format_date(company.get("est_dt")),
+        "결산월": f"{company['acc_mt']}월" if company.get("acc_mt") else None,
+        "주소": company.get("adres"),
+        "홈페이지": company.get("hm_url"),
+    })
+    if company.get("induty_code"):
+        industry = add("industry", "업종", f"업종 코드 {company['induty_code']}", {
+            "DART 업종 코드": company["induty_code"],
+        })
+        link(root, industry, "속한 업종")
+    market = MARKETS.get(company.get("corp_cls") or "")
+    if market:
+        add("market", "시장", market, {"법인구분": market})
+        link(root, "market", "시장 구분")
+
+    financial = data.get("financial")
+    if financial:
+        receipt = financial.get("financial_receipt")
+        add("financial", "재무제표", f"{financial['period']} {REPORTS[financial['code']]}", {
+            "기준 기간": financial["period"],
+            "구분": financial["division_name"],
+            "보고서": financial["title"],
+            "접수일": format_date(financial.get("filed")),
+            "접수번호": receipt,
+        }, receipt)
+        link(root, "financial", "재무제표")
+        for index, account in enumerate(financial["accounts"]):
+            currency = account["currency"]
+            node_id = f"account:{index}"
+            add(node_id, "재무항목", account["name"], {
+                "재무제표": account["statement"],
+                "당기": format_amount(account["amount"], currency),
+                "당기 원문 금액": f"{account['amount']:,} {currency}" if account["amount"] is not None else "정보 없음",
+                "당기 기준": account["basis"],
+                "당기 기간": account["period"],
+                "해당 분기 3개월": format_amount(account["quarter_amount"], currency) if account["quarter_amount"] is not None else None,
+                "전기": format_amount(account["previous"], currency),
+                "전기 기간": account["previous_period"],
+            }, receipt)
+            link("financial", node_id, "포함")
+
+    for index, disclosure in enumerate(data.get("disclosures") or []):
+        node_id = f"disclosure:{index}"
+        add(node_id, "공시", (disclosure.get("report_nm") or "").strip(), {
+            "접수일": format_date(disclosure.get("rcept_dt")),
+            "제출인": disclosure.get("flr_nm"),
+            "접수번호": disclosure.get("rcept_no"),
+        }, disclosure.get("rcept_no"))
+        link(root, node_id, "관련 공시")
+
+    for index, holder in enumerate(data.get("shareholders") or []):
+        node_id = f"shareholder:{index}"
+        share = holder.get("trmend_posesn_stock_qota_rt")
+        stock = holder.get("stock_knd") or ""
+        add(node_id, "주주", f"{holder['nm']} ({stock})" if stock else holder["nm"], {
+            "주주명": holder["nm"],
+            "관계": holder.get("relate"),
+            "주식 종류": stock,
+            "기말 지분율": f"{share}%" if number(share) is not None else None,
+            "기말 주식 수": holder.get("trmend_posesn_stock_co"),
+            "기준일": holder.get("stlm_dt"),
+        }, holder.get("rcept_no"))
+        link(node_id, root, f"지분 {share}%" if number(share) is not None else "주주")
+
+    for index, investment in enumerate(data.get("investments") or []):
+        node_id = f"investment:{index}"
+        share = investment.get("trmend_blce_qota_rt")
+        add(node_id, "투자대상", investment["inv_prm"], {
+            "법인명": investment["inv_prm"],
+            "출자 목적": investment.get("invstmnt_purps"),
+            "기말 지분율": f"{share}%" if number(share) is not None else None,
+            "최초 취득일": investment.get("frst_acqs_de"),
+            "기준일": investment.get("stlm_dt") or data.get("investment_period"),
+        }, investment.get("rcept_no"))
+        link(root, node_id, f"출자 {share}%" if number(share) is not None else "출자")
+
+    return {"nodes": nodes, "edges": edges}
