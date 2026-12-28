@@ -105,6 +105,10 @@ def render_sidebar() -> None:
             st.session_state.nav_page = "completed"
             st.rerun()
 
+        if st.button("기업 정보 탐색", use_container_width=True, type="primary" if page == "explorer" else "secondary"):
+            st.session_state.nav_page = "explorer"
+            st.rerun()
+
         user = _current_user()
         st.markdown("---")
         st.caption(f"{user.get('display_name')} · {role_label(user.get('role'))}")
@@ -148,7 +152,11 @@ def main() -> None:
     user = _current_user()
     page = st.session_state.nav_page
 
-    if page == "create":
+    if page == "explorer":
+        from views.explorer_view import render_explorer
+
+        render_explorer()
+    elif page == "create":
         render_create_review(current_user=user, load_company=_load_company_query)
     elif page == "completed":
         render_completed(current_user=user, load_company=_load_company_query)
