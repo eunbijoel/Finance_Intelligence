@@ -64,7 +64,7 @@ for key, default in [
     ("cached_uploads", []),
     ("current_user_id", "maker01"),
     ("selected_case_id", None),
-    ("nav_page", "inbox"),
+    ("nav_page", "explorer"),
     ("review_step_override", None),
 ]:
     if key not in st.session_state:
@@ -94,6 +94,9 @@ def render_sidebar() -> None:
             st.caption("샘플 데이터 모드")
 
         page = st.session_state.nav_page
+        if st.button("기업 정보 탐색", use_container_width=True, type="primary" if page == "explorer" else "secondary"):
+            st.session_state.nav_page = "explorer"
+            st.rerun()
         if st.button("내 검토 업무", use_container_width=True, type="primary" if page == "inbox" else "secondary"):
             st.session_state.nav_page = "inbox"
             st.session_state.review_step_override = None
@@ -103,10 +106,6 @@ def render_sidebar() -> None:
             st.rerun()
         if st.button("완료된 검토", use_container_width=True, type="primary" if page in {"completed", "completed_detail"} else "secondary"):
             st.session_state.nav_page = "completed"
-            st.rerun()
-
-        if st.button("기업 정보 탐색", use_container_width=True, type="primary" if page == "explorer" else "secondary"):
-            st.session_state.nav_page = "explorer"
             st.rerun()
 
         user = _current_user()

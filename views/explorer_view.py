@@ -174,7 +174,12 @@ def render_explorer() -> None:
     data = st.session_state.get("explorer_data")
     if not data:
         if results is None and not submitted and not error:
-            st.info("기업을 검색하면 관련된 금융 정보가 그래프로 표시됩니다.")
+            st.info(
+                "**사용 방법**\n\n"
+                "1. 위에 기업명이나 종목코드(예: `삼성전자`, `005930`)를 입력하고 **DART에서 검색**을 누릅니다.\n"
+                "2. 최신 재무 정보와 기업·재무제표·공시·주주·투자 기업의 연결 그래프를 확인합니다.\n"
+                "3. **불러온 정보에서 검색**에 `부채`나 주주 이름을 입력하면 해당 항목의 상세 내용과 DART 원문을 볼 수 있습니다."
+            )
         return
 
     company = data["company"]
