@@ -14,6 +14,12 @@ def _clean(value: Any) -> Any:
     return value
 
 
+_PUBLIC_EXTENSIONS = {
+    "profile", "provenance", "reporting_period", "report_code", "statement_type",
+    "currency", "accounts", "comparative",
+}
+
+
 @dataclass
 class OntologyObject:
     object_type: str
@@ -23,7 +29,12 @@ class OntologyObject:
     analysis_version: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return _clean(asdict(self))
+        data = _clean(asdict(self))
+        # Preserve the serialized shape of existing review objects.
+        for key in _PUBLIC_EXTENSIONS:
+            if key in data and data[key] in (None, "", [], {}, False):
+                data.pop(key)
+        return data
 
 
 @dataclass
@@ -33,6 +44,8 @@ class Company(OntologyObject):
     stock_code: str | None = None
     industry: str | None = None
     data_scope: str = "public"
+    profile: dict[str, Any] = field(default_factory=dict)
+    provenance: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.object_type = "Company"
@@ -82,6 +95,13 @@ class FinancialReport(OntologyObject):
     available: bool = False
     source: str = "persisted_snapshot"
     data_scope: str = "case"
+    reporting_period: str | None = None
+    report_code: str | None = None
+    statement_type: str | None = None
+    currency: str | None = None
+    accounts: list[dict[str, Any]] = field(default_factory=list)
+    comparative: bool = False
+    provenance: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.object_type = "FinancialReport"
@@ -178,12 +198,74 @@ class AuditEvent(OntologyObject):
 
 
 @dataclass
+class PublicObject(OntologyObject):
+    """Base for additional objects derived only from public disclosures."""
+
+    name: str = ""
+    reporting_period: str | None = None
+    provenance: dict[str, Any] = field(default_factory=dict)
+    data_scope: str = "public"
+
+    def __post_init__(self) -> None:
+        self.object_type = type(self).__name__
+
+
+@dataclass
+class Shareholder(PublicObject):
+    relation: str | None = None
+    stock_kind: str | None = None
+    ownership_ratio: float | None = None
+    shares: float | None = None
+    candidates: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class Disclosure(PublicObject):
+    receipt: str | None = None
+    filed_at: str | None = None
+    filer: str | None = None
+
+
+@dataclass
+class EquityInvestment(PublicObject):
+    """A disclosed investment fact. The investee itself is a separate Company."""
+
+    investee_name: str = ""
+    purpose: str | None = None
+    ownership_ratio: float | None = None
+    book_value: float | None = None
+    first_acquired: str | None = None
+    candidates: list[dict[str, Any]] = field(default_factory=list)
+    target_corp_code: str | None = None
+
+
+@dataclass
+class Classification(PublicObject):
+    category: str = ""
+    code: str = ""
+
+
+@dataclass
+class FinancialAccount(PublicObject):
+    account: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class Relationship:
     link_type: str
     source_type: str
     source_id: str
     target_type: str
     target_id: str
+    source: str | None = None
+    reporting_period: str | None = None
+    ownership_ratio: float | None = None
+    disclosure_reference: str | None = None
+    retrieved_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        for key in ("source", "reporting_period", "ownership_ratio", "disclosure_reference", "retrieved_at"):
+            if data[key] is None:
+                data.pop(key)
+        return data
