@@ -141,6 +141,109 @@ def _generate_openai_compatible(prompt: str) -> str:
         raise LLMConnectionError(str(exc)) from exc
 
 
+def chat_with_tools(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None,
+                    json_mode: bool = False) -> dict[str, Any]:
+    """Call the configured LLM with structured messages. Never substitute a mock response."""
+    if MOCK_LLM:
+        raise LLMConnectionError("모의 LLM 설정(FI_MOCK_LLM)이 켜져 있어 실제 AI 분석을 실행할 수 없습니다.")
+
+    provider = "Ollama" if LLM_PROVIDER == "ollama" else "OpenAI 호환 LLM"
+    try:
+        if LLM_PROVIDER == "ollama":
+            payload: dict[str, Any] = {
+                "model": LLM_MODEL,
+                "messages": [
+                    {k: v for k, v in message.items() if k != "tool_call_id"}
+                    for message in messages
+                ],
+                "stream": False,
+                "think": False,
+                "options": {"temperature": 0.1},
+            }
+            if tools:
+                payload["tools"] = tools
+            if json_mode:
+                payload["format"] = "json"
+            resp = requests.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload, timeout=LLM_TIMEOUT_SEC)
+        elif LLM_BASE_URL:
+            converted = []
+            for message in messages:
+                item = dict(message)
+                if item.get("role") == "assistant" and item.get("tool_calls"):
+                    calls = []
+                    for index, call in enumerate(item["tool_calls"]):
+                        fn = call.get("function") or {}
+                        args = fn.get("arguments", {})
+                        calls.append({
+                            "id": call.get("id") or f"call_{index}",
+                            "type": "function",
+                            "function": {
+                                "name": fn.get("name"),
+                                "arguments": args if isinstance(args, str) else json.dumps(args, ensure_ascii=False),
+                            },
+                        })
+                    item["tool_calls"] = calls
+                if item.get("role") == "tool":
+                    item.pop("tool_name", None)
+                converted.append(item)
+            payload = {"model": LLM_MODEL, "messages": converted, "temperature": 0.1}
+            if tools:
+                payload["tools"] = tools
+            if json_mode:
+                payload["response_format"] = {"type": "json_object"}
+            resp = requests.post(
+                LLM_BASE_URL.rstrip("/") + "/chat/completions",
+                headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
+                json=payload,
+                timeout=LLM_TIMEOUT_SEC,
+            )
+        else:
+            raise LLMConnectionError(f"사용 가능한 LLM 설정이 없습니다. 현재 공급자: {LLM_PROVIDER}")
+
+        if resp.status_code >= 400:
+            detail = resp.text[:500]
+            raise LLMConnectionError(f"{provider} 요청 실패 (HTTP {resp.status_code}, {LLM_MODEL}): {detail}")
+        data = resp.json()
+        message = data.get("message") if LLM_PROVIDER == "ollama" else (data.get("choices") or [{}])[0].get("message")
+        if not isinstance(message, dict):
+            raise LLMConnectionError(f"{provider} 응답에 메시지가 없습니다.")
+        calls = message.get("tool_calls") or []
+        if not isinstance(calls, list):
+            raise LLMConnectionError(f"{provider}의 도구 호출 응답 형식이 올바르지 않습니다.")
+        normalized = []
+        for index, call in enumerate(calls):
+            if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+                raise LLMConnectionError(f"{provider}의 도구 호출 응답 형식이 올바르지 않습니다.")
+            fn = call["function"]
+            args = fn.get("arguments", {})
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    raise LLMConnectionError(
+                        f"{provider} 도구 호출 인자를 해석하지 못했습니다: {fn.get('name')}"
+                    ) from None
+            normalized.append({
+                "id": call.get("id") or f"call_{index}",
+                "type": "function",
+                "function": {"name": fn.get("name") or "", "arguments": args},
+            })
+        result = {"role": "assistant", "content": message.get("content") or ""}
+        if normalized:
+            result["tool_calls"] = normalized
+        if not result["content"] and not normalized:
+            raise LLMConnectionError(f"{provider}가 빈 응답을 반환했습니다.")
+        return result
+    except LLMConnectionError:
+        raise
+    except requests.Timeout:
+        raise LLMConnectionError(f"{provider} 응답 시간이 초과되었습니다 ({LLM_MODEL}, {LLM_TIMEOUT_SEC}초).") from None
+    except requests.RequestException as exc:
+        raise LLMConnectionError(f"{provider}에 연결하지 못했습니다 ({LLM_MODEL}): {type(exc).__name__}") from None
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise LLMConnectionError(f"{provider} 응답을 해석하지 못했습니다: {type(exc).__name__}") from None
+
+
 def _mock_llm_response(prompt: str) -> str:
     return (
         "[MOCK LLM] 근거에 기반한 검토 초안입니다. 실제 LLM 연결 시 더 상세한 서술이 생성됩니다.\n"
