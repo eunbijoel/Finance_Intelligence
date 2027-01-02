@@ -44,6 +44,7 @@ def _open(corp_code: str) -> None:
     # Clear previous company data so a failed request cannot appear to be the new result.
     st.session_state.pop("explorer_data", None)
     st.session_state.pop("explorer_selected", None)
+    st.session_state.pop("explorer_ai_result", None)
     try:
         with st.spinner("OpenDART에서 최신 기업 정보를 불러오는 중입니다..."):
             st.session_state.explorer_data = load_company(corp_code)
@@ -61,7 +62,9 @@ def _quote(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def graph_dot(graph: dict[str, Any], visible: set[str], selected: str) -> str:
+def graph_dot(graph: dict[str, Any], visible: set[str], selected: str,
+              highlighted: set[str] | None = None,
+              highlighted_edges: set[tuple[str, str, str]] | None = None) -> str:
     lines = [
         "digraph G {",
         'graph [rankdir=LR, bgcolor="transparent", nodesep=0.25, ranksep=0.8];',
@@ -80,6 +83,8 @@ def graph_dot(graph: dict[str, Any], visible: set[str], selected: str) -> str:
         ]
         if node["type"] == "기업":
             attrs.append('fontcolor="white"')
+        if highlighted and node_id in highlighted:
+            attrs.extend(['color="#2563eb"', "penwidth=3"])
         if node_id == selected:
             attrs.extend(['color="#dc2626"', "penwidth=3"])
         if node.get("url"):
@@ -87,8 +92,10 @@ def graph_dot(graph: dict[str, Any], visible: set[str], selected: str) -> str:
         lines.append(f"{_quote(node_id)} [{', '.join(attrs)}];")
     for edge in graph["edges"]:
         if edge["source"] in visible and edge["target"] in visible:
+            key = (edge["source"], edge["target"], edge.get("link_type", ""))
+            highlight = ', color="#2563eb", penwidth=2.5' if highlighted_edges and key in highlighted_edges else ""
             lines.append(
-                f"{_quote(edge['source'])} -> {_quote(edge['target'])} [label={_quote(edge['label'])}];"
+                f"{_quote(edge['source'])} -> {_quote(edge['target'])} [label={_quote(edge['label'])}{highlight}];"
             )
     lines.append("}")
     return "\n".join(lines)
@@ -96,7 +103,7 @@ def graph_dot(graph: dict[str, Any], visible: set[str], selected: str) -> str:
 
 def _visible_nodes(graph: dict[str, Any], kinds: list[str], selected: str) -> set[str]:
     nodes = graph["nodes"]
-    visible = {"company"}
+    visible = {graph.get("root", "company")}
     counts: dict[str, int] = {}
     ordered = list(nodes.values())
     ordered.sort(key=lambda n: (
@@ -113,7 +120,9 @@ def _visible_nodes(graph: dict[str, Any], kinds: list[str], selected: str) -> se
     if selected in nodes:
         visible.add(selected)
         if nodes[selected]["type"] == "재무항목":
-            visible.add("financial")
+            for edge in graph["edges"]:
+                if edge["target"] == selected and edge.get("link_type") == "HAS_ACCOUNT":
+                    visible.add(edge["source"])
     return visible
 
 
@@ -130,6 +139,7 @@ def render_explorer() -> None:
         st.session_state.pop("explorer_results", None)
         st.session_state.pop("explorer_data", None)
         st.session_state.pop("explorer_selected", None)
+        st.session_state.pop("explorer_ai_result", None)
         if not query.strip():
             st.warning("기업명 또는 종목코드를 입력해 주세요.")
         else:
@@ -183,8 +193,9 @@ def render_explorer() -> None:
         return
 
     company = data["company"]
-    graph = build_graph(data)
+    graph = build_graph(data, st.session_state.get("explorer_companies"))
     nodes = graph["nodes"]
+    root = graph["root"]
 
     title, refresh = st.columns([5, 1])
     with title:
@@ -231,9 +242,9 @@ def render_explorer() -> None:
         ).lower()
     ]
 
-    selected = st.session_state.get("explorer_selected", "company")
+    selected = st.session_state.get("explorer_selected", root)
     if selected not in nodes:
-        selected = "company"
+        selected = root
 
     if filtered:
         if selected not in filtered:
@@ -250,8 +261,29 @@ def render_explorer() -> None:
         st.info("검색어와 일치하는 정보가 없습니다.")
 
     visible = _visible_nodes(graph, chosen_kinds, selected)
-    st.graphviz_chart(graph_dot(graph, visible, selected), width="stretch")
+    ai_result = st.session_state.get("explorer_ai_result")
+    highlighted: set[str] = set()
+    highlighted_edges: set[tuple[str, str, str]] = set()
+    if ai_result and ai_result.get("context_corp") == corp:
+        highlighted = {obj["object_id"] for obj in ai_result["objects"]}
+        highlighted_edges = {
+            (e["source"], e["target"], e.get("link_type", ""))
+            for e in graph["edges"]
+            if any(
+                r["source_id"] == e.get("ontology_source")
+                and r["target_id"] == e.get("ontology_target")
+                and r["link_type"] == e.get("link_type")
+                for r in ai_result["relationships"]
+            )
+        }
+        visible |= highlighted.intersection(nodes)
+    st.graphviz_chart(
+        graph_dot(graph, visible, selected, highlighted, highlighted_edges),
+        width="stretch",
+    )
     st.caption("그래프에는 종류별 주요 항목과 선택한 항목이 표시됩니다. 전체 항목은 위의 상세 항목 목록에서 검색할 수 있습니다.")
+    if highlighted.intersection(nodes):
+        st.caption("파란색 테두리는 AI 분석에서 사용한 객체와 관계입니다.")
 
     if filtered:
         node = nodes[selected]
@@ -334,3 +366,7 @@ def render_explorer() -> None:
                 st.caption("최근 공시 100건까지 표시합니다.")
         else:
             st.caption("최근 1년간 등록된 공시가 없습니다.")
+
+    from views.financial_agent_view import render_financial_agent
+
+    render_financial_agent(data)
