@@ -97,6 +97,7 @@ def render_sidebar() -> None:
         if st.button("기업 정보 탐색", use_container_width=True, type="primary" if page == "explorer" else "secondary"):
             st.session_state.nav_page = "explorer"
             st.rerun()
+        st.caption("기업 검토")
         if st.button("내 검토 업무", use_container_width=True, type="primary" if page == "inbox" else "secondary"):
             st.session_state.nav_page = "inbox"
             st.session_state.review_step_override = None
